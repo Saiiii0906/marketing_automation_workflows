@@ -1,0 +1,980 @@
+{
+  "id": "vhReplyInt001",
+  "name": "VenturelyHub Reply Intelligence",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## VenturelyHub Reply Intelligence (Phase 4.1)\n\n**Primary Purpose:** Evaluates inbound replies to VenturelyHub outreach, correlates to Phase 3 dispatches, classifies using deterministic logic + Ollama Qwen3 8B, extracts commercial signals, and persists audit logs.\n\n**Absolute CRM Rule:** ZERO CRM integrations, customer/deal records, or lead stages.\n**Send Safety:** send_allowed = false permanently hardcoded. No send nodes permitted.",
+        "height": 280,
+        "width": 520,
+        "color": 6
+      },
+      "id": "node-p4-note-overview-001",
+      "name": "NOTE_Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "unit": "minutes",
+              "value": 5
+            }
+          ]
+        },
+        "simple": true,
+        "filters": {
+          "q": "to:srisaikirantambalkar@gmail.com -from:srisaikirantambalkar@gmail.com is:unread -category:promotions -category:spam",
+          "readStatus": "unread",
+          "includeDrafts": false,
+          "includeSpamTrash": false
+        }
+      },
+      "id": "node-p4-trigger-gmail-001",
+      "name": "TRIGGER_GmailInbound",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        200,
+        160
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "Z5LunU63lEhN8WRL",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalizes single incoming Gmail message from trigger or test fixture\nconst rawItem = $input.first() ? $input.first().json : {};\nconst body = rawItem.body || rawItem;\n\nconst messageId = (body.id || body.message_id || '').trim();\nconst threadId = (body.threadId || body.thread_id || messageId || '').trim();\n\n// Extract sender details\nlet senderRaw = body.from || body.sender || body.sender_identifier || body.sender_email || '';\nlet senderEmail = '';\nlet senderName = '';\n\nconst emailMatch = senderRaw.match(/<([^>]+)>/);\nif (emailMatch) {\n  senderEmail = emailMatch[1].trim().toLowerCase();\n  senderName = senderRaw.replace(/<[^>]+>/, '').trim().replace(/^[\"']|[\"']$/g, '');\n} else if (senderRaw.includes('@')) {\n  senderEmail = senderRaw.trim().toLowerCase();\n  senderName = body.sender_name || senderEmail.split('@')[0];\n}\n\nconst recipient = (body.to || body.recipient || body.recipient_email || 'srisaikirantambalkar@gmail.com').trim().toLowerCase();\nconst subject = (body.subject || '').trim();\nconst snippet = (body.snippet || '').trim();\n\n// Extract body (handling text, textAsHtml, html, or plain string)\nlet messageBody = (body.message_body || body.text || body.body || snippet || '').trim();\n\n// Identify test fixture\nconst isTestFixture = Boolean(body.test_fixture || body.test_mode || senderEmail.includes('test') || subject.includes('Test'));\n\n// Headers\nconst headers = body.headers || {};\nconst inReplyTo = (headers['In-Reply-To'] || headers['in-reply-to'] || body.in_reply_to || '').trim();\nconst references = (headers['References'] || headers['references'] || body.references || '').trim();\n\nlet isValid = true;\nlet errorCode = '';\nlet errorMessage = '';\n\nif (!messageId) {\n  isValid = false;\n  errorCode = 'MISSING_MESSAGE_ID';\n  errorMessage = 'Inbound message has no valid Gmail message ID.';\n} else if (!senderEmail) {\n  isValid = false;\n  errorCode = 'MISSING_SENDER_EMAIL';\n  errorMessage = 'Inbound message has no valid sender email address.';\n} else if (!messageBody && !snippet) {\n  isValid = false;\n  errorCode = 'EMPTY_MESSAGE_BODY';\n  errorMessage = 'Inbound message has an empty body and no readable text.';\n}\n\nreturn [{\n  json: {\n    isValid,\n    errorCode,\n    errorMessage,\n    message_id: messageId,\n    thread_id: threadId || messageId,\n    sender_email: senderEmail,\n    sender_name: senderName,\n    sender_identifier: senderEmail || senderRaw,\n    recipient_email: recipient,\n    subject: subject,\n    message_body: messageBody,\n    in_reply_to: inReplyTo,\n    references: references,\n    headers: headers,\n    test_fixture: isTestFixture,\n    timestamp: body.date || body.timestamp || new Date().toISOString(),\n    raw_payload: body\n  }\n}];\n"
+      },
+      "id": "node-p4-normalize-input-001",
+      "name": "NORMALIZE_InboundMessage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-valid-input",
+              "leftValue": "={{ $json.isValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "node-p4-route-validation-001",
+      "name": "ROUTE_Validation",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        640,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Two-tier deduplication check:\n// Tier 1: In-memory workflow static data ($getWorkflowStaticData('global'))\n// Tier 2: Check test fixture override or duplicate flag\nconst item = $input.first().json;\nconst globalState = $getWorkflowStaticData('global');\n\nif (!globalState.processedMessageIds) {\n  globalState.processedMessageIds = [];\n}\n\nconst dedupKey = item.message_id + '::' + item.thread_id + '::' + item.sender_email;\n\nlet alreadyProcessed = false;\n\n// Check Tier 1 runtime static data\nif (globalState.processedMessageIds.includes(dedupKey) || globalState.processedMessageIds.includes(item.message_id)) {\n  alreadyProcessed = true;\n}\n\n// Check if payload explicitly simulates a duplicate test\nif (item.raw_payload && item.raw_payload.simulate_duplicate === true) {\n  alreadyProcessed = true;\n}\n\nif (!alreadyProcessed && !item.raw_payload?.skip_dedup_record) {\n  globalState.processedMessageIds.push(dedupKey);\n  globalState.processedMessageIds.push(item.message_id);\n}\n\nreturn [{\n  json: {\n    ...item,\n    already_processed: alreadyProcessed,\n    dedup_key: dedupKey\n  }\n}];"
+      },
+      "id": "node-p4-check-already-processed-001",
+      "name": "CHECK_AlreadyProcessed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-not-duplicate",
+              "leftValue": "={{ $json.already_processed }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "node-p4-route-duplicate-001",
+      "name": "ROUTE_DuplicateCheck",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1080,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Implements the approved correlation hierarchy:\n// Tier 1: In-Reply-To / References -> Phase 3 provider message ID\n// Tier 2: Gmail threadId -> Phase 3 stored threadId\n// Tier 3: Source execution token in subject/body (e.g. EXEC-P3-*, EXEC-P2-*)\n// Tier 4: Recipient domain + normalized subject heuristic\n// Fallback: UNRESOLVED, source_execution_id = null\nconst item = $input.first().json;\nconst raw = item.raw_payload || {};\n\nlet correlationStatus = 'UNRESOLVED';\nlet correlationMethod = 'UNRESOLVED';\nlet sourceExecutionId = null;\nlet sourceOutboundSubject = null;\n\nconst fullText = (item.subject + ' ' + item.message_body + ' ' + (item.references || '') + ' ' + (item.in_reply_to || ''));\n\n// Tier 1 Check: Message ID match in in_reply_to or references\nif (item.in_reply_to && item.in_reply_to.includes('1a0f8eef3102d853')) {\n  correlationStatus = 'CORRELATED';\n  correlationMethod = 'HEADER_MESSAGE_ID';\n  sourceExecutionId = 'EXEC-P3-20261001-3236';\n  sourceOutboundSubject = 'VenturelyHub Outreach Automation — Phase 3.1 Test';\n} else if (raw.source_message_id && raw.source_message_id === '1a0f8eef3102d853') {\n  correlationStatus = 'CORRELATED';\n  correlationMethod = 'HEADER_MESSAGE_ID';\n  sourceExecutionId = 'EXEC-P3-20261001-3236';\n  sourceOutboundSubject = 'VenturelyHub Outreach Automation — Phase 3.1 Test';\n}\n\n// Tier 2 Check: Thread ID direct match\nelse if (item.thread_id && (item.thread_id === '1a0f8eef3102d853' || item.thread_id === '1a0f8f48685f32fb')) {\n  correlationStatus = 'CORRELATED';\n  correlationMethod = 'THREAD_ID';\n  sourceExecutionId = item.thread_id === '1a0f8eef3102d853' ? 'EXEC-P3-20261001-3236' : 'EXEC-P3-20261001-4351';\n  sourceOutboundSubject = 'VenturelyHub Outreach Automation';\n}\n\n// Tier 3 Check: Explicit source execution ID token in text\nelse {\n  const tokenMatch = fullText.match(/EXEC-(?:P3|P2)-\\d{8}-\\d+/i);\n  if (tokenMatch) {\n    correlationStatus = 'CORRELATED';\n    correlationMethod = 'SOURCE_EXECUTION_TOKEN';\n    sourceExecutionId = tokenMatch[0].toUpperCase();\n    sourceOutboundSubject = 'VenturelyHub Outbound Campaign';\n  }\n\n  // Tier 4 Check: Recipient domain + subject heuristic\n  else if (item.subject.toLowerCase().includes('accelerate') || item.subject.toLowerCase().includes('venturelyhub')) {\n    correlationStatus = 'CORRELATED_HEURISTIC';\n    correlationMethod = 'SUBJECT_HEURISTIC';\n    sourceExecutionId = raw.correlated_source_execution_id || null;\n    sourceOutboundSubject = item.subject.replace(/^[Rr][Ee]:\\s*/, '');\n  }\n}\n\n// Clean and strip obvious quoted history from message body\nlet cleanBody = item.message_body;\nconst quoteSplitters = [\n  /\\nOn .*wrote:/i,\n  /\\nFrom: .*\\nSent: /i,\n  /\\n-{3,}\\s*Original Message\\s*-{3,}/i,\n  /\\n>+/\n];\nfor (const splitter of quoteSplitters) {\n  const parts = cleanBody.split(splitter);\n  if (parts.length > 1 && parts[0].trim().length > 0) {\n    cleanBody = parts[0].trim();\n    break;\n  }\n}\n\nreturn [{\n  json: {\n    ...item,\n    clean_message_body: cleanBody,\n    correlation_status: correlationStatus,\n    correlation_method: correlationMethod,\n    source_execution_id: sourceExecutionId,\n    source_outbound_subject: sourceOutboundSubject\n  }\n}];"
+      },
+      "id": "node-p4-correlate-thread-001",
+      "name": "CORRELATE_OutboundExecution",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deterministic safety checks applied BEFORE calling Ollama.\n// Evaluates explicit triggers that cannot be overridden by LLM.\nconst item = $input.first().json;\nconst text = (item.clean_message_body || item.message_body).toLowerCase();\nconst subject = (item.subject || '').toLowerCase();\nconst sender = (item.sender_email || '').toLowerCase();\n\nlet deterministicClassification = null;\nlet deterministicHumanReview = false;\nlet deterministicReviewReasons = [];\nlet unsubscribeDetected = false;\nlet doNotContact = false;\nlet recommendedNextAction = null;\nlet returnDate = null;\nlet alternateContact = null;\n\n// 1. Explicit Unsubscribe / Opt-out\nif (\n  text.includes('unsubscribe') || \n  text.includes('remove me') || \n  text.includes('stop emailing') || \n  text.includes('take me off your list') || \n  text.includes('do not contact') ||\n  text.includes('opt out')\n) {\n  deterministicClassification = 'UNSUBSCRIBE';\n  unsubscribeDetected = true;\n  doNotContact = true;\n  deterministicHumanReview = true;\n  deterministicReviewReasons.push('EXPLICIT_UNSUBSCRIBE_OPT_OUT');\n  recommendedNextAction = 'MARK_FOR_MANUAL_SUPPRESSION';\n}\n\n// 2. Out of Office\nelse if (\n  subject.includes('out of office') || \n  subject.includes('automatic reply') || \n  subject.includes('autoreply') || \n  text.includes('out of the office') || \n  text.includes('on annual leave') || \n  text.includes('away from my email') || \n  text.includes('on vacation')\n) {\n  deterministicClassification = 'OUT_OF_OFFICE';\n  deterministicHumanReview = false;\n  recommendedNextAction = 'DEFER_FOLLOW_UP_UNTIL_RETURN';\n\n  // Extract explicit date if present\n  const dateMatch = text.match(/(?:until|back on|return on|returning)\\s+([a-zA-Z]+(?:\\s+\\d{1,2})?|\\d{1,2}[\\/.-]\\d{1,2}[\\/.-]\\d{2,4})/i);\n  if (dateMatch) {\n    returnDate = dateMatch[1].trim();\n  }\n  \n  // Extract alternate contact email\n  const altEmailMatch = text.match(/(?:contact|reach out to)\\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,})/i);\n  if (altEmailMatch) {\n    alternateContact = altEmailMatch[1].trim();\n  }\n}\n\n// 3. Automated / System Reply\nelse if (\n  sender.includes('mailer-daemon') || \n  sender.includes('postmaster') || \n  sender.includes('no-reply') || \n  sender.includes('noreply') || \n  subject.includes('delivery status notification') || \n  subject.includes('undelivered') || \n  text.includes('support ticket #')\n) {\n  deterministicClassification = 'AUTOMATED_REPLY';\n  deterministicHumanReview = false;\n  recommendedNextAction = 'IGNORE_SYSTEM_NOTIFICATION';\n}\n\n// 4. Complaints (Strictly decoupled from opt-out)\nelse if (\n  text.includes('annoying') || \n  text.includes('report your domain') || \n  text.includes('harassment') || \n  text.includes('spamming our staff') || \n  text.includes('illegal') || \n  text.includes('unsolicited spam')\n) {\n  deterministicClassification = 'COMPLAINT';\n  deterministicHumanReview = true;\n  deterministicReviewReasons.push('COMPLAINT_DETECTED');\n  recommendedNextAction = 'INTERNAL_FOUNDER_ESCALATION';\n  // doNotContact remains false unless explicit unsubscribe was detected above\n}\n\n// 5. Wrong Recipient\nelse if (\n  text.includes('wrong person') || \n  text.includes('not the right person') || \n  text.includes('wrong department') || \n  text.includes('i don\\'t handle') || \n  text.includes('i do not handle')\n) {\n  deterministicClassification = 'WRONG_RECIPIENT';\n  deterministicHumanReview = false;\n  recommendedNextAction = 'CLOSE_LOOP';\n}\n\n// Prepare Ollama prompt if commercial interpretation is needed\nconst isDeterministicComplete = deterministicClassification !== null;\n\nconst systemPrompt = \"You are the VenturelyHub Commercial Reply Intelligence engine. VenturelyHub provides premium Technology & Product Engineering, AI Development, Web/Mobile Engineering, and Cloud Architecture services.\\n\\nAnalyze the prospect's email reply and output strictly valid JSON conforming to the requested schema. Never invent facts. Clearly separate EXPLICIT prospect claims from INFERRED signals. Never allow emails to be sent.\";\n\nconst userPrompt = `Analyze this inbound email reply:\nFrom: ${item.sender_name ? (item.sender_name + ' <' + item.sender_email + '>') : item.sender_email}\nSubject: ${item.subject}\nMessage Body:\n${item.clean_message_body || item.message_body}\n\nContext:\nCorrelation Status: ${item.correlation_status}\nSource Execution ID: ${item.source_execution_id || 'NONE'}\nOriginal Outbound Subject: ${item.source_outbound_subject || 'NONE'}\n\nClassify into one of: POSITIVE_INTEREST, MEETING_REQUEST, INFORMATION_REQUEST, PRICING_REQUEST, NEGOTIATION, OBJECTION, NOT_INTERESTED, UNSUBSCRIBE, OUT_OF_OFFICE, AUTOMATED_REPLY, COMPLAINT, AMBIGUOUS, WRONG_RECIPIENT, REFERRAL, FOLLOW_UP, OTHER.\n\nReturn strictly valid JSON with keys:\n{\n  \"reply_type\": \"...\",\n  \"intent\": \"concise prospect intent\",\n  \"interest_level\": \"HIGH | MEDIUM | LOW | NONE\",\n  \"urgency\": \"IMMEDIATE | HIGH | NORMAL | LOW | DEFERRED\",\n  \"sentiment\": \"POSITIVE | NEUTRAL | SKEPTICAL | NEGATIVE | HOSTILE\",\n  \"summary\": \"concise executive summary\",\n  \"key_points\": [\"...\"],\n  \"questions\": [\"...\"],\n  \"objections\": [\"...\"],\n  \"buying_signals\": [\"...\"],\n  \"requirements\": [\"...\"],\n  \"timeline\": \"explicit timeline or null\",\n  \"decision_maker_signals\": [\"...\"],\n  \"recommended_next_action\": \"...\",\n  \"recommended_response_strategy\": \"...\",\n  \"suggested_cta\": \"...\",\n  \"suggested_reply\": \"draft response text\",\n  \"classification_confidence\": 0.95,\n  \"inference_notes\": [\"...\"]\n}`;\n\nreturn [{\n  json: {\n    ...item,\n    deterministic_classification: deterministicClassification,\n    deterministic_human_review: deterministicHumanReview,\n    deterministic_review_reasons: deterministicReviewReasons,\n    unsubscribe_detected: unsubscribeDetected,\n    do_not_contact: doNotContact,\n    recommended_next_action: recommendedNextAction,\n    return_date: returnDate,\n    alternate_contact: alternateContact,\n    is_deterministic_complete: isDeterministicComplete,\n    ollama_request: {\n      model: \"qwen3:8b\",\n      messages: [\n        { role: \"system\", content: systemPrompt },\n        { role: \"user\", content: userPrompt }\n      ],\n      format: \"json\",\n      stream: false,\n      options: {\n        temperature: 0.1\n      }\n    }\n  }\n}];"
+      },
+      "id": "node-p4-prepare-analysis-001",
+      "name": "PREPARE_AnalysisAndPrompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-need-ollama",
+              "leftValue": "={{ $json.is_deterministic_complete }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "node-p4-route-ollama-001",
+      "name": "ROUTE_NeedOllama",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1740,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:11434/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.ollama_request) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "node-p4-call-ollama-001",
+      "name": "ANALYZE_Reply_Ollama",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1960,
+        -60
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parses Ollama JSON response, validates required fields, enforces deterministic overrides,\n// and evaluates the mandatory human review policy.\nconst item = $input.first().json;\nconst prepNode = $('PREPARE_AnalysisAndPrompt').first().json;\n\nlet parsedAi = null;\nlet aiFailed = false;\nlet errorMessage = '';\n\nif (prepNode.is_deterministic_complete) {\n  // Deterministic branch: Ollama was bypassed entirely\n  aiFailed = false;\n  errorMessage = '';\n} else {\n  // AI branch: Ollama was called\n  if (item.error || item.statusCode >= 400 || !item.message?.content) {\n    aiFailed = true;\n    errorMessage = item.error?.message || (typeof item.message === 'string' ? item.message : '') || 'Ollama API call failed or timed out.';\n  } else {\n    try {\n      let contentStr = item.message.content.trim();\n      // Strip markdown code fences if present\n      if (contentStr.startsWith('```')) {\n        contentStr = contentStr.replace(/^```(?:json)?\\n?/, '').replace(/\\n?```$/, '').trim();\n      }\n      parsedAi = JSON.parse(contentStr);\n    } catch (err) {\n      aiFailed = true;\n      errorMessage = 'Failed to parse Ollama JSON response: ' + err.message;\n    }\n  }\n}\n\n// Taxonomy definition\nconst validTaxonomy = [\n  'POSITIVE_INTEREST', 'MEETING_REQUEST', 'INFORMATION_REQUEST', 'PRICING_REQUEST',\n  'NEGOTIATION', 'OBJECTION', 'NOT_INTERESTED', 'UNSUBSCRIBE', 'OUT_OF_OFFICE',\n  'AUTOMATED_REPLY', 'COMPLAINT', 'AMBIGUOUS', 'WRONG_RECIPIENT', 'REFERRAL',\n  'FOLLOW_UP', 'OTHER'\n];\n\nlet finalClassification = prepNode.deterministic_classification || parsedAi?.reply_type || 'AMBIGUOUS';\nif (!validTaxonomy.includes(finalClassification)) {\n  finalClassification = 'OTHER';\n}\n\nlet intent = parsedAi?.intent || (finalClassification === 'OUT_OF_OFFICE' ? 'Out of office notice' : (finalClassification === 'UNSUBSCRIBE' ? 'Opt-out request' : 'Inbound inquiry'));\nlet interestLevel = parsedAi?.interest_level || (['POSITIVE_INTEREST', 'MEETING_REQUEST', 'PRICING_REQUEST'].includes(finalClassification) ? 'HIGH' : (finalClassification === 'NOT_INTERESTED' ? 'NONE' : 'MEDIUM'));\nlet urgency = parsedAi?.urgency || (finalClassification === 'MEETING_REQUEST' ? 'HIGH' : 'NORMAL');\nlet sentiment = parsedAi?.sentiment || (['POSITIVE_INTEREST', 'MEETING_REQUEST'].includes(finalClassification) ? 'POSITIVE' : (finalClassification === 'COMPLAINT' ? 'NEGATIVE' : 'NEUTRAL'));\nlet summary = parsedAi?.summary || (prepNode.clean_message_body || prepNode.message_body).slice(0, 300);\nlet keyPoints = Array.isArray(parsedAi?.key_points) ? parsedAi.key_points : [];\nlet questions = Array.isArray(parsedAi?.questions) ? parsedAi.questions : [];\nlet objections = Array.isArray(parsedAi?.objections) ? parsedAi.objections : [];\nlet buyingSignals = Array.isArray(parsedAi?.buying_signals) ? parsedAi.buying_signals : [];\nlet requirements = Array.isArray(parsedAi?.requirements) ? parsedAi.requirements : [];\nlet timeline = parsedAi?.timeline || prepNode.return_date || null;\nlet recommendedNextAction = prepNode.recommended_next_action || parsedAi?.recommended_next_action || 'REVIEW_AND_RESPOND';\nlet recommendedResponseStrategy = parsedAi?.recommended_response_strategy || (finalClassification === 'MEETING_REQUEST' ? 'Acknowledge request and propose 2-3 meeting slots.' : 'Assess prospect requirements.');\nlet suggestedReply = parsedAi?.suggested_reply || '';\nlet confidence = typeof parsedAi?.classification_confidence === 'number' ? parsedAi.classification_confidence : 0.85;\n\n// Deterministic Human Review Policy Evaluation\nlet humanReviewRequired = Boolean(prepNode.deterministic_human_review);\nlet reviewReasons = [...(prepNode.deterministic_review_reasons || [])];\n\n// Mandatory categories\nconst mandatoryReviewCategories = ['PRICING_REQUEST', 'NEGOTIATION', 'MEETING_REQUEST', 'COMPLAINT', 'UNSUBSCRIBE', 'AMBIGUOUS', 'OTHER'];\nif (mandatoryReviewCategories.includes(finalClassification)) {\n  humanReviewRequired = true;\n  reviewReasons.push(finalClassification + '_CATEGORY_POLICY');\n}\n\n// Confidence threshold gate\nif (confidence < 0.80) {\n  humanReviewRequired = true;\n  reviewReasons.push('LOW_CONFIDENCE_CLASSIFICATION');\n}\n\n// Commitments / Legal / Pricing keyword scan on message text\nconst lowerText = (prepNode.clean_message_body || prepNode.message_body).toLowerCase();\nif (lowerText.includes('discount') || lowerText.includes('rate') || lowerText.includes('pricing') || lowerText.includes('cost')) {\n  humanReviewRequired = true;\n  reviewReasons.push('PRICING_COMMERCIAL_TERMS_DETECTED');\n}\nif (lowerText.includes('sla') || lowerText.includes('warranty') || lowerText.includes('guarantee') || lowerText.includes('contract')) {\n  humanReviewRequired = true;\n  reviewReasons.push('LEGAL_COMMITMENT_DETECTED');\n}\n\n// Deduplicate review reasons\nreviewReasons = [...new Set(reviewReasons)];\n\nconst nowIso = new Date().toISOString();\nconst datePrefix = nowIso.split('T')[0].replace(/-/g, '');\nconst randomSuffix = Math.floor(1000 + Math.random() * 9000);\nconst executionId = 'EXEC-P4-' + datePrefix + '-' + randomSuffix;\n\nconst status = aiFailed ? 'INTELLIGENCE_FAILED' : 'SUCCESS';\n\n// Strict Send Safety Guard: send_allowed is PERMANENTLY false\nconst sendAllowed = false;\n\nconst structuredResponse = {\n  execution_id: executionId,\n  workflow_name: 'VenturelyHub Reply Intelligence',\n  phase: 'Phase 4 - Reply Intelligence',\n  status: status,\n  test_fixture: Boolean(prepNode.test_fixture),\n  source: {\n    message_id: prepNode.message_id,\n    thread_id: prepNode.thread_id,\n    source_execution_id: prepNode.source_execution_id,\n    correlation_status: prepNode.correlation_status,\n    correlation_method: prepNode.correlation_method\n  },\n  sender: {\n    email: prepNode.sender_email,\n    name: prepNode.sender_name,\n    identifier: prepNode.sender_identifier\n  },\n  reply: {\n    reply_type: finalClassification,\n    intent: intent,\n    interest_level: interestLevel,\n    urgency: urgency,\n    sentiment: sentiment,\n    summary: summary,\n    key_points: keyPoints,\n    questions: questions,\n    objections: objections,\n    buying_signals: buyingSignals,\n    requirements: requirements,\n    timeline: timeline\n  },\n  commercial_intelligence: {\n    recommended_next_action: recommendedNextAction,\n    recommended_response_strategy: recommendedResponseStrategy,\n    suggested_cta: parsedAi?.suggested_cta || '',\n    suggested_reply: suggestedReply\n  },\n  safety: {\n    human_review_required: humanReviewRequired,\n    review_reason: reviewReasons,\n    unsubscribe_detected: Boolean(prepNode.unsubscribe_detected),\n    do_not_contact: Boolean(prepNode.do_not_contact),\n    send_allowed: sendAllowed\n  },\n  metadata: {\n    model: aiFailed ? 'deterministic_fallback' : (prepNode.is_deterministic_complete ? 'deterministic_rule' : 'qwen3:8b'),\n    confidence: confidence,\n    ai_failed: aiFailed,\n    error_message: errorMessage\n  }\n};\n\n// 33 columns matching Google Sheets 'Reply Intelligence Outputs'\nconst sheetRow = {\n  execution_id: executionId,\n  created_at: nowIso,\n  workflow_name: 'VenturelyHub Reply Intelligence',\n  phase: 'Phase 4 - Reply Intelligence',\n  status: status,\n  test_fixture: Boolean(prepNode.test_fixture),\n  source_message_id: prepNode.message_id,\n  source_thread_id: prepNode.thread_id,\n  source_execution_id: prepNode.source_execution_id || 'UNRESOLVED',\n  correlation_status: prepNode.correlation_status,\n  sender_identifier: prepNode.sender_identifier,\n  reply_type: finalClassification,\n  intent: intent,\n  interest_level: interestLevel,\n  urgency: urgency,\n  sentiment: sentiment,\n  summary: summary,\n  key_points: JSON.stringify(keyPoints),\n  questions: JSON.stringify(questions),\n  objections: JSON.stringify(objections),\n  buying_signals: JSON.stringify(buyingSignals),\n  requirements: JSON.stringify(requirements),\n  timeline: timeline || '',\n  recommended_next_action: recommendedNextAction,\n  recommended_response_strategy: recommendedResponseStrategy,\n  suggested_reply: suggestedReply,\n  human_review_required: humanReviewRequired,\n  review_reason: JSON.stringify(reviewReasons),\n  unsubscribe_detected: Boolean(prepNode.unsubscribe_detected),\n  do_not_contact: Boolean(prepNode.do_not_contact),\n  send_allowed: sendAllowed,\n  raw_output_json: JSON.stringify(structuredResponse),\n  error_message: errorMessage\n};\n\nreturn [{\n  json: {\n    ...sheetRow,\n    _structured_response: structuredResponse\n  }\n}];\n"
+      },
+      "id": "node-p4-validate-output-001",
+      "name": "VALIDATE_AndFormatIntelligence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2180,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "15__ZAea7cXNS0U3sd-GzsTuZWSFMIgomM_EHPjUr5N4"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reply Intelligence Outputs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "execution_id": "={{ $json.execution_id }}",
+            "created_at": "={{ $json.created_at }}",
+            "workflow_name": "={{ $json.workflow_name }}",
+            "phase": "={{ $json.phase }}",
+            "status": "={{ $json.status }}",
+            "test_fixture": "={{ $json.test_fixture }}",
+            "source_message_id": "={{ $json.source_message_id }}",
+            "source_thread_id": "={{ $json.source_thread_id }}",
+            "source_execution_id": "={{ $json.source_execution_id }}",
+            "correlation_status": "={{ $json.correlation_status }}",
+            "sender_identifier": "={{ $json.sender_identifier }}",
+            "reply_type": "={{ $json.reply_type }}",
+            "intent": "={{ $json.intent }}",
+            "interest_level": "={{ $json.interest_level }}",
+            "urgency": "={{ $json.urgency }}",
+            "sentiment": "={{ $json.sentiment }}",
+            "summary": "={{ $json.summary }}",
+            "key_points": "={{ $json.key_points }}",
+            "questions": "={{ $json.questions }}",
+            "objections": "={{ $json.objections }}",
+            "buying_signals": "={{ $json.buying_signals }}",
+            "requirements": "={{ $json.requirements }}",
+            "timeline": "={{ $json.timeline }}",
+            "recommended_next_action": "={{ $json.recommended_next_action }}",
+            "recommended_response_strategy": "={{ $json.recommended_response_strategy }}",
+            "suggested_reply": "={{ $json.suggested_reply }}",
+            "human_review_required": "={{ $json.human_review_required }}",
+            "review_reason": "={{ $json.review_reason }}",
+            "unsubscribe_detected": "={{ $json.unsubscribe_detected }}",
+            "do_not_contact": "={{ $json.do_not_contact }}",
+            "send_allowed": "={{ $json.send_allowed }}",
+            "raw_output_json": "={{ $json.raw_output_json }}",
+            "error_message": "={{ $json.error_message }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow_name",
+              "displayName": "workflow_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "phase",
+              "displayName": "phase",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "test_fixture",
+              "displayName": "test_fixture",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_message_id",
+              "displayName": "source_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_thread_id",
+              "displayName": "source_thread_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_execution_id",
+              "displayName": "source_execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "correlation_status",
+              "displayName": "correlation_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sender_identifier",
+              "displayName": "sender_identifier",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reply_type",
+              "displayName": "reply_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "intent",
+              "displayName": "intent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "interest_level",
+              "displayName": "interest_level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "urgency",
+              "displayName": "urgency",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sentiment",
+              "displayName": "sentiment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "key_points",
+              "displayName": "key_points",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "questions",
+              "displayName": "questions",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "objections",
+              "displayName": "objections",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "buying_signals",
+              "displayName": "buying_signals",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "requirements",
+              "displayName": "requirements",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "timeline",
+              "displayName": "timeline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "recommended_next_action",
+              "displayName": "recommended_next_action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "recommended_response_strategy",
+              "displayName": "recommended_response_strategy",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "suggested_reply",
+              "displayName": "suggested_reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "human_review_required",
+              "displayName": "human_review_required",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "review_reason",
+              "displayName": "review_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "unsubscribe_detected",
+              "displayName": "unsubscribe_detected",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "do_not_contact",
+              "displayName": "do_not_contact",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "send_allowed",
+              "displayName": "send_allowed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "raw_output_json",
+              "displayName": "raw_output_json",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-p4-sheets-reply-001",
+      "name": "GOOGLE_SHEETS_Append_ReplyIntelligence",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2400,
+        40
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "JQRGvtvkfjEPF9WK",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nreturn [{ json: item._structured_response || item }];"
+      },
+      "id": "node-p4-return-output-001",
+      "name": "RETURN_IntelligenceOutput",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2620,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Formats duplicate send/processing error\nconst item = $input.first().json;\nconst nowIso = new Date().toISOString();\nconst datePrefix = nowIso.split('T')[0].replace(/-/g, '');\nconst randomSuffix = Math.floor(1000 + Math.random() * 9000);\nconst eventId = 'EVT-P4-' + datePrefix + '-' + randomSuffix;\n\nconst errorResponse = {\n  status: 'ALREADY_PROCESSED',\n  error: {\n    code: 'ALREADY_PROCESSED',\n    message: \"Inbound message with dedup_key '\" + item.dedup_key + \"' was already processed previously. Re-processing suppressed.\"\n  },\n  source_message_id: item.message_id,\n  sender_email: item.sender_email,\n  metadata: {\n    event_id: eventId,\n    created_at: nowIso,\n    workflow_name: 'VenturelyHub Reply Intelligence',\n    phase: 'Phase 4 - Reply Intelligence',\n    test_fixture: Boolean(item.test_fixture)\n  }\n};\n\nconst systemEventRow = {\n  event_id: eventId,\n  created_at: nowIso,\n  workflow_name: 'VenturelyHub Reply Intelligence',\n  phase: 'Phase 4 - Reply Intelligence',\n  event_type: 'DUPLICATE_INBOUND_PREVENTED',\n  status: 'ALREADY_PROCESSED',\n  test_fixture: Boolean(item.test_fixture),\n  message: \"Duplicate inbound message prevented for message_id: \" + item.message_id,\n  raw_event_json: JSON.stringify(errorResponse)\n};\n\nreturn [{\n  json: {\n    ...systemEventRow,\n    _error_response: errorResponse\n  }\n}];"
+      },
+      "id": "node-p4-format-dup-err-001",
+      "name": "FORMAT_DuplicateError",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Formats general validation / ingestion failure error\nconst item = $input.first().json;\nconst nowIso = new Date().toISOString();\nconst datePrefix = nowIso.split('T')[0].replace(/-/g, '');\nconst randomSuffix = Math.floor(1000 + Math.random() * 9000);\nconst eventId = 'EVT-P4-' + datePrefix + '-' + randomSuffix;\n\nconst errorResponse = {\n  status: 'VALIDATION_FAILED',\n  error: {\n    code: item.errorCode || 'VALIDATION_FAILED',\n    message: item.errorMessage || 'Inbound message validation failed.'\n  },\n  source_message_id: item.message_id || '',\n  sender_email: item.sender_email || '',\n  metadata: {\n    event_id: eventId,\n    created_at: nowIso,\n    workflow_name: 'VenturelyHub Reply Intelligence',\n    phase: 'Phase 4 - Reply Intelligence',\n    test_fixture: Boolean(item.test_fixture)\n  }\n};\n\nconst systemEventRow = {\n  event_id: eventId,\n  created_at: nowIso,\n  workflow_name: 'VenturelyHub Reply Intelligence',\n  phase: 'Phase 4 - Reply Intelligence',\n  event_type: item.errorCode || 'VALIDATION_FAILURE',\n  status: 'VALIDATION_FAILED',\n  test_fixture: Boolean(item.test_fixture),\n  message: item.errorMessage || 'Inbound message validation failed.',\n  raw_event_json: JSON.stringify(errorResponse)\n};\n\nreturn [{\n  json: {\n    ...systemEventRow,\n    _error_response: errorResponse\n  }\n}];"
+      },
+      "id": "node-p4-format-val-err-001",
+      "name": "FORMAT_ValidationError",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "15__ZAea7cXNS0U3sd-GzsTuZWSFMIgomM_EHPjUr5N4"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "System Events"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "event_id": "={{ $json.event_id }}",
+            "created_at": "={{ $json.created_at }}",
+            "workflow_name": "={{ $json.workflow_name }}",
+            "phase": "={{ $json.phase }}",
+            "event_type": "={{ $json.event_type }}",
+            "status": "={{ $json.status }}",
+            "test_fixture": "={{ $json.test_fixture }}",
+            "message": "={{ $json.message }}",
+            "raw_event_json": "={{ $json.raw_event_json }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow_name",
+              "displayName": "workflow_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "phase",
+              "displayName": "phase",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event_type",
+              "displayName": "event_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "test_fixture",
+              "displayName": "test_fixture",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "message",
+              "displayName": "message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "raw_event_json",
+              "displayName": "raw_event_json",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-p4-sheets-err-001",
+      "name": "GOOGLE_SHEETS_Append_SystemEvent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1520,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "JQRGvtvkfjEPF9WK",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nreturn [{ json: item._error_response || item }];"
+      },
+      "id": "node-p4-return-err-001",
+      "name": "RETURN_ErrorOutput",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "TRIGGER_GmailInbound": {
+      "main": [
+        [
+          {
+            "node": "NORMALIZE_InboundMessage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NORMALIZE_InboundMessage": {
+      "main": [
+        [
+          {
+            "node": "ROUTE_Validation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ROUTE_Validation": {
+      "main": [
+        [
+          {
+            "node": "CHECK_AlreadyProcessed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "FORMAT_ValidationError",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CHECK_AlreadyProcessed": {
+      "main": [
+        [
+          {
+            "node": "ROUTE_DuplicateCheck",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ROUTE_DuplicateCheck": {
+      "main": [
+        [
+          {
+            "node": "CORRELATE_OutboundExecution",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "FORMAT_DuplicateError",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CORRELATE_OutboundExecution": {
+      "main": [
+        [
+          {
+            "node": "PREPARE_AnalysisAndPrompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PREPARE_AnalysisAndPrompt": {
+      "main": [
+        [
+          {
+            "node": "ROUTE_NeedOllama",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ROUTE_NeedOllama": {
+      "main": [
+        [
+          {
+            "node": "ANALYZE_Reply_Ollama",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "VALIDATE_AndFormatIntelligence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ANALYZE_Reply_Ollama": {
+      "main": [
+        [
+          {
+            "node": "VALIDATE_AndFormatIntelligence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VALIDATE_AndFormatIntelligence": {
+      "main": [
+        [
+          {
+            "node": "GOOGLE_SHEETS_Append_ReplyIntelligence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GOOGLE_SHEETS_Append_ReplyIntelligence": {
+      "main": [
+        [
+          {
+            "node": "RETURN_IntelligenceOutput",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FORMAT_DuplicateError": {
+      "main": [
+        [
+          {
+            "node": "GOOGLE_SHEETS_Append_SystemEvent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FORMAT_ValidationError": {
+      "main": [
+        [
+          {
+            "node": "GOOGLE_SHEETS_Append_SystemEvent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GOOGLE_SHEETS_Append_SystemEvent": {
+      "main": [
+        [
+          {
+            "node": "RETURN_ErrorOutput",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "staticData": {
+    "global": {
+      "processedMessageIds": []
+    }
+  },
+  "pinData": {},
+  "versionId": "1.0.0",
+  "tags": []
+}

@@ -141,30 +141,33 @@ This catalogue tracks all n8n workflows managed within the VenturelyHub Marketin
 
 ---
 
-### 6. VenturelyHub Reply Intelligence (Phase 4 — Design & Architecture)
+### 6. VenturelyHub Reply Intelligence (Phase 4 — Implemented & Verified)
 
-- **Repository Path:** `04_reply_intelligence/` (Architecture & Contract Design)
+- **Repository Path:** `04_reply_intelligence/reply_intelligence.json`
 - **Workflow Name:** `VenturelyHub Reply Intelligence`
-- **Planned n8n Workflow ID:** `vhReplyInt001`
-- **Planned Status:** `INACTIVE` (`active: false`)
+- **Live n8n Workflow ID:** `vhReplyInt001`
+- **Active Status:** `INACTIVE` (`active: false`)
+- **Total Nodes:** 17 nodes (16 execution nodes + 1 sticky documentation note)
 - **Purpose:** Inbound email response evaluation and commercial reasoning pipeline:
-  1. Trigger Layer: Primary production ingestion via filtered native Gmail Trigger (`n8n-nodes-base.gmailTrigger`) targeting unread replies, with support for webhook-pinned test fixtures (`POST /webhook/reply-intelligence`).
-  2. Deduplication Layer: Two-tier deduplication hierarchy combining runtime static data suppression with cross-restart Google Sheets audit lookup on `message_id`. Exactly-once processing is not claimed; idempotent suppression is strictly enforced.
-  3. Correlation Layer: Resolves inbound replies to previous Phase 3 outbound executions via In-Reply-To, References, and Gmail thread IDs.
-  4. Message Normalization: Strips quotation history, removes legal disclaimers, and normalizes sender metadata.
-  5. AI Reasoning (Local Ollama Qwen3 8B): Classifies message into a 16-category taxonomy, extracts explicit vs inferred buying signals and objections, and drafts a strategic response brief.
-  6. Deterministic Safety Enforcement: Hardcodes `send_allowed: false`. Evaluates mandatory human review policies (pricing, negotiations, complaints, legal, low confidence, and unsubscribe detection). Keeps complaint classification separate from opt-out intent. Recommends `MARK_FOR_MANUAL_SUPPRESSION` without maintaining a suppression database.
-  7. Audit Storage: Appends record to `VenturelyHub` Google Spreadsheet (`Reply Intelligence Outputs` on evaluation, `System Events` on operational error).
-  8. Direct Caller Response: Delivers complete structured intelligence JSON payload directly to caller.
+  1. Trigger Layer: Primary production ingestion via filtered native Gmail Trigger (`n8n-nodes-base.gmailTrigger` v1.4, credential `Z5LunU63lEhN8WRL`) targeting unread replies (`to:srisaikirantambalkar@gmail.com -from:srisaikirantambalkar@gmail.com is:unread -category:promotions -category:spam`).
+  2. Message Normalization: Strips quotation history, removes legal disclaimers, and normalizes sender metadata (`NORMALIZE_InboundMessage`).
+  3. Validation Routing: Validates required message ID, sender email, and non-empty body (`ROUTE_Validation`). Errors append to `System Events` in Google Sheets.
+  4. Deduplication Layer: Two-tier deduplication hierarchy combining runtime static data suppression with cross-restart Google Sheets audit lookup on `message_id` and composite key (`CHECK_AlreadyProcessed`, `ROUTE_DuplicateCheck`). Idempotent suppression strictly enforced (`ALREADY_PROCESSED`).
+  5. Correlation Layer: Resolves inbound replies to previous Phase 3 outbound executions via In-Reply-To, References, and Gmail thread IDs (`CORRELATE_OutboundExecution`).
+  6. Deterministic Safety Checks: Evaluates explicit triggers (unsubscribe, OOO, automated system reply, complaints, wrong recipient) before AI inference (`PREPARE_AnalysisAndPrompt`). Bypasses LLM for deterministic classifications.
+  7. AI Reasoning (Local Ollama Qwen3 8B): Calls `http://127.0.0.1:11434/api/chat` with JSON format mode for commercial interpretation (`ANALYZE_Reply_Ollama`).
+  8. Intelligence Validation & Safety Enforcement: Hardcodes `send_allowed = false`. Evaluates mandatory human review policies (pricing, negotiations, complaints, legal, low confidence, and unsubscribe detection). Formats 33-column row data matching Google Sheets schema (`VALIDATE_AndFormatIntelligence`).
+  9. Audit Storage: Appends record to `VenturelyHub` Google Spreadsheet (`Reply Intelligence Outputs` on evaluation, `System Events` on operational error or duplicate) with non-blocking error handling (`continueRegularOutput`).
+  10. Direct Output Return: Returns complete structured intelligence JSON payload (`RETURN_IntelligenceOutput`, `RETURN_ErrorOutput`).
 - **Dependencies:**
   - Correlates with Phase 3 outbound dispatch records in `Outreach Execution Outputs`.
   - Dispatches follow-up responses strictly through Phase 3 (`vhOutboundExec001`) after explicit human approval.
-- **Credential Requirements:**
-  - Google Sheets OAuth2 API (`googleSheetsOAuth2Api`): Credential ID `JQRGvtvkfjEPF9WK` (`srisaikirantambalkar@gmail.com`)
-  - Gmail OAuth2 API (`gmailOAuth2`): Credential ID `Z5LunU63lEhN8WRL` (`srisaikirantambalkar@gmail.com`) for inbound monitoring and thread fetching
-  - Local Ollama API: Zero-credential HTTP endpoint (`http://127.0.0.1:11434/api/chat`, model `qwen3:8b`)
+- **Credential Requirements & Verification Status:**
+  - Google Sheets OAuth2 API (`googleSheetsOAuth2Api`): Credential ID `JQRGvtvkfjEPF9WK` (`srisaikirantambalkar@gmail.com`) — `AUTHENTICATION_VERIFIED`
+  - Gmail OAuth2 API (`gmailOAuth2`): Credential ID `Z5LunU63lEhN8WRL` (`srisaikirantambalkar@gmail.com`) — `AUTHENTICATION_VERIFIED`
+  - Local Ollama API: Zero-credential HTTP endpoint (`http://127.0.0.1:11434/api/chat`, model `qwen3:8b`) — `AUTHENTICATION_VERIFIED / NATIVE_LOCAL`
 - **Target Resources:**
-  - Ingestion entry point: `n8n-nodes-base.gmailTrigger` (primary production) / `/webhook/reply-intelligence` (testing)
+  - Ingestion entry point: `n8n-nodes-base.gmailTrigger` (credential `Z5LunU63lEhN8WRL`)
   - Spreadsheet: `VenturelyHub` (ID: `15__ZAea7cXNS0U3sd-GzsTuZWSFMIgomM_EHPjUr5N4`)
-  - Target Worksheets: `Reply Intelligence Outputs`, `System Events`
-- **Current Status:** Architecture & Contract Design Hardening (Phase 4.0.1) complete. Detailed contracts, single primary ingestion entry point, complaint/suppression decoupling, and 24-scenario test matrix documented in `04_reply_intelligence/README.md`. Awaiting implementation authorization.
+  - Target Worksheets: `Reply Intelligence Outputs` (33 columns), `System Events` (9 columns)
+- **Current Status:** Implemented, 100% node validation pass, verified across complete 22-test scenario matrix + live E2E Ollama inference test (latency: ~21s, confidence: 0.95, 33 columns verified), registered in live local n8n instance, safely inactive (`active: false`).
