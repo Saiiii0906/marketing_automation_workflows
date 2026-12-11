@@ -8,7 +8,7 @@ The system automates prospect research, business qualification, personalized out
 
 ## Overview
 
-VenturelyHub Marketing & Sales Automation is designed to reduce repetitive marketing and sales operations through intelligent workflow orchestration.
+Marketing & Sales Automation is designed to reduce repetitive marketing and sales operations through intelligent workflow orchestration.
 
 Instead of relying on manual prospect research, writing outreach emails, tracking execution, and interpreting incoming replies, the system uses specialized AI models and interconnected n8n workflows to streamline these activities.
 
@@ -18,7 +18,7 @@ The architecture follows three core principles:
 - **Human-controlled execution:** No external outreach is sent without explicit approval.
 - **Modular architecture:** Each workflow operates as an independent component with structured inputs and outputs.
 
-> **Important:** This project is not a CRM. It does not replace or synchronize with VenturelyHub's existing CRM. Google Sheets is used strictly for workflow outputs, execution records, and operational auditing.
+> **Important:** This project is not a CRM. It does not replace or synchronize with existing CRM. Google Sheets is used strictly for workflow outputs, execution records, and operational auditing.
 
 ---
 
@@ -87,7 +87,7 @@ The foundational research and qualification engine.
 3. Uses Google Gemini to research the organization.
 4. Extracts structured information with supporting source URLs.
 5. Uses local Ollama/Qwen3 8B to evaluate commercial relevance.
-6. Maps organizational requirements against VenturelyHub services.
+6. Maps organizational requirements against services.
 7. Generates a structured intelligence report.
 8. Stores execution results in Google Sheets.
 9. Returns the structured response to the caller.
@@ -429,7 +429,7 @@ The request fields above illustrate the intended input concept. Refer to the ind
 ```json
 {
   "prospect_profile": {},
-  "venturelyhub_analysis": {},
+  "analysis": {},
   "source_execution_id": "EXEC-P1-EXAMPLE"
 }
 ```
@@ -560,5 +560,3 @@ A license has not yet been specified for this repository. Please check the repos
 ---
 
 *Built to make B2B marketing and sales operations more intelligent, structured, and human-controlled.*
-
-**VenturelyHub — Building Ideas. Empowering Startups.**
